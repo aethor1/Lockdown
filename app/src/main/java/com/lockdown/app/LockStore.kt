@@ -4,6 +4,7 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 
 /** days: bit 0 = Monday ... bit 6 = Sunday. start/end: minutes after midnight. end <= start means it runs past midnight. */
@@ -40,9 +41,11 @@ object LockStore {
     private fun p(c: Context) = c.getSharedPreferences("lockdown", Context.MODE_PRIVATE)
 
     fun startManual(c: Context, durationMs: Long) {
-        val end = System.currentTimeMillis() + durationMs
+        val now = System.currentTimeMillis()
         val cur = p(c).getLong("manual_end", 0L)
-        p(c).edit().putLong("manual_end", maxOf(end, cur)).commit()
+        val e = p(c).edit().putLong("manual_end", maxOf(now + durationMs, cur))
+        if (cur <= now) e.putLong("manual_start", now)
+        e.commit()
     }
 
     fun allowlist(c: Context): Set<String> =
@@ -70,29 +73,37 @@ object LockStore {
         p(c).edit().putString("schedules", arr.toString()).commit()
     }
 
-    /** End of the current lock in epoch ms, or 0 if not locked. */
-    fun lockEnd(c: Context, now: Long = System.currentTimeMillis()): Long {
-        val manual = p(c).getLong("manual_end", 0L).takeIf { it > now } ?: 0L
-        val sched = schedules(c).maxOfOrNull { activeEnd(it, now) } ?: 0L
-        return maxOf(manual, sched)
+    /** Current lock as (start, end) epoch ms, or null if not locked. */
+    fun lockSpan(c: Context, now: Long = System.currentTimeMillis()): Pair<Long, Long>? {
+        val spans = schedules(c).mapNotNull { activeWindow(it, now) }.toMutableList()
+        val manualEnd = p(c).getLong("manual_end", 0L)
+        if (manualEnd > now) spans += p(c).getLong("manual_start", now) to manualEnd
+        if (spans.isEmpty()) return null
+        return spans.minOf { it.first } to spans.maxOf { it.second }
     }
+
+    /** End of the current lock in epoch ms, or 0 if not locked. */
+    fun lockEnd(c: Context, now: Long = System.currentTimeMillis()): Long = lockSpan(c, now)?.second ?: 0L
 
     fun isLocked(c: Context, now: Long = System.currentTimeMillis()) = lockEnd(c, now) > now
 
-    /** If [s] is running at [now], when it ends; else 0. */
-    fun activeEnd(s: Schedule, now: Long): Long {
+    /** If [s] is running at [now], its (start, end); else null. */
+    fun activeWindow(s: Schedule, now: Long): Pair<Long, Long>? {
         val zone = ZoneId.systemDefault()
         val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
         for (back in 0L..1L) { // a window that started today, or last night
             val day = today.minusDays(back)
             if (s.days and (1 shl (day.dayOfWeek.value - 1)) == 0) continue
-            val start = day.atStartOfDay(zone).plusMinutes(s.start.toLong()).toInstant().toEpochMilli()
-            val endDay = if (s.end <= s.start) day.plusDays(1) else day
-            val end = endDay.atStartOfDay(zone).plusMinutes(s.end.toLong()).toInstant().toEpochMilli()
-            if (now in start until end) return end
+            val start = wallClock(day, s.start, zone)
+            val end = wallClock(if (s.end <= s.start) day.plusDays(1) else day, s.end, zone)
+            if (now in start until end) return start to end
         }
-        return 0L
+        return null
     }
+
+    /** [minute] of [day] as wall-clock time (not "midnight + N min", which is off by an hour on DST days). */
+    private fun wallClock(day: LocalDate, minute: Int, zone: ZoneId): Long =
+        day.atTime(minute / 60, minute % 60).atZone(zone).toInstant().toEpochMilli()
 
     /** Next scheduled start after [now], or null. */
     fun nextStart(list: List<Schedule>, now: Long): Long? {
@@ -102,7 +113,7 @@ object LockStore {
             (0L..7L).mapNotNull { d ->
                 val day = today.plusDays(d)
                 if (s.days and (1 shl (day.dayOfWeek.value - 1)) == 0) null
-                else day.atStartOfDay(zone).plusMinutes(s.start.toLong()).toInstant().toEpochMilli()
+                else wallClock(day, s.start, zone)
             }
         }.filter { it > now }.minOrNull()
     }

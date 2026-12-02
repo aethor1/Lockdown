@@ -8,14 +8,12 @@ import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,30 +23,27 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -63,11 +58,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.graphics.vector.group
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -80,274 +82,336 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Date
 
-private val Bg = Color(0xFF0D0D0F)
-private val CardBg = Color(0xFF17171B)
-private val Line = Color(0xFF2A2A31)
-private val Accent = Color(0xFFFF5A36)
-private val Muted = Color(0xFF8A8A93)
-private val Ink = Color(0xFFEDEDF0)
-
-@Composable
-fun LockdownTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = darkColorScheme(
-            primary = Accent, onPrimary = Color.Black,
-            background = Bg, surface = Bg, onSurface = Ink, onBackground = Ink,
-            surfaceContainer = CardBg, surfaceContainerHigh = CardBg, surfaceVariant = CardBg,
-            onSurfaceVariant = Muted, outline = Line, outlineVariant = Line,
-            secondaryContainer = Accent.copy(alpha = 0.18f), onSecondaryContainer = Accent,
-        ),
-        content = content,
-    )
+private val VibrationIcon: ImageVector by lazy {
+    ImageVector.Builder("vibration", 24.dp, 24.dp, 960f, 960f).apply {
+        group(translationY = 960f) {
+            addPath(
+                addPathNodes("M0-360v-240h80v240H0Zm120 80v-400h80v400h-80Zm760-80v-240h80v240h-80Zm-120 80v-400h80v400h-80ZM320-120q-33 0-56.5-23.5T240-200v-560q0-33 23.5-56.5T320-840h320q33 0 56.5 23.5T720-760v560q0 33-23.5 56.5T640-120H320Zm0-80h320v-560H320v560Z"),
+                fill = SolidColor(Color.Black),
+            )
+        }
+    }.build()
 }
+
+private val Grayscale = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+private val PRESETS = listOf(30, 60, 120, 240)
+
+// ---------- Root ----------
 
 @Composable
 fun App(serviceOn: Boolean, blockedPkg: String?) {
     val ctx = LocalContext.current
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); delay(1000) } }
+    LaunchedEffect(Unit) {
+        while (true) { now = System.currentTimeMillis(); delay(1000 - now % 1000) }
+    }
     var rev by remember { mutableIntStateOf(0) }
-    val lockEnd = remember(now, rev) { LockStore.lockEnd(ctx, now) }
+    val span = remember(now, rev) { LockStore.lockSpan(ctx, now) }
     var screen by rememberSaveable { mutableStateOf("home") }
 
-    Surface(Modifier.fillMaxSize(), color = Bg) {
+    // Last-10-seconds ticks, and a flourish when a lock ends while we're on screen.
+    var wasLocked by remember { mutableStateOf(span != null) }
+    LaunchedEffect(now, span) {
+        if (span != null) {
+            if ((span.second - now + 999) / 1000 in 1..10) Haptics.countdownTick()
+        } else if (wasLocked) Haptics.unlockFlourish()
+        wasLocked = span != null
+    }
+
+    Surface(Modifier.fillMaxSize(), color = Ink.Bg) {
         Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+            val back = { screen = "home"; rev += 1 }
             when {
-                lockEnd > now -> LockedScreen(lockEnd, now, blockedPkg)
-                screen == "allow" -> AllowScreen { screen = "home"; rev++ }
-                else -> HomeScreen(serviceOn, now, rev, onChange = { rev++ }, openAllow = { screen = "allow" })
+                span != null -> LockedScreen(span, now, blockedPkg)
+                screen == "allow" -> AllowScreen(back)
+                screen == "schedules" -> SchedulesScreen(now, back)
+                else -> HomeScreen(serviceOn, now, rev, onChange = { rev++ }, open = { screen = it })
             }
         }
     }
 }
+
+// ---------- Shared bits ----------
+
+@Composable
+private fun Title(s: String, modifier: Modifier = Modifier, align: TextAlign? = null) =
+    Text(s, modifier, color = Ink.Line, fontSize = 20.sp, fontWeight = FontWeight.Bold, textAlign = align)
+
+@Composable
+private fun Caps(s: String) =
+    Text(s, color = Ink.Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp)
+
+@Composable
+private fun Divider() = Box(Modifier.fillMaxWidth().height(2.dp).background(Ink.Dim))
+
+@Composable
+private fun BackHeader(title: String, onBack: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Ink.Line) }
+        Title(title, Modifier.weight(1f), TextAlign.Center)
+        Spacer(Modifier.width(48.dp))
+    }
+}
+
+@Composable
+private fun Screen(content: @Composable ColumnScope.() -> Unit) = Column(
+    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 32.dp),
+    verticalArrangement = Arrangement.spacedBy(18.dp),
+    content = content,
+)
+
+/** Pill row: leading avatar, title (+ subtitle), trailing slot. Inverted when [on]. */
+@Composable
+private fun PillRow(
+    title: String,
+    subtitle: String? = null,
+    on: Boolean = false,
+    onClick: (() -> Unit)? = null,
+    leading: @Composable () -> Unit,
+    trailing: @Composable () -> Unit,
+) {
+    val fg = if (on) Ink.Bg else Ink.Line
+    Row(
+        Modifier.fillMaxWidth().brutal(RoundedCornerShape(30.dp), fill = if (on) Ink.Line else Ink.Surface)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        leading()
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = fg, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (subtitle != null) Text(subtitle, color = if (on) Ink.Bg else Ink.Muted, fontSize = 13.sp)
+        }
+        trailing()
+    }
+}
+
+@Composable
+private fun AppAvatar(a: AppInfo) =
+    Image(a.icon, null, Modifier.size(32.dp).clip(CircleShape), colorFilter = Grayscale)
 
 // ---------- Locked ----------
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun LockedScreen(end: Long, now: Long, blockedPkg: String?) {
+private fun LockedScreen(span: Pair<Long, Long>, now: Long, blockedPkg: String?) {
     val ctx = LocalContext.current
+    val (start, end) = span
     val apps by produceState(emptyList<AppInfo>()) {
         val allow = LockStore.allowlist(ctx)
-        value = withContext(Dispatchers.IO) { loadApps(ctx).filter { it.pkg in allow } }
+        value = withContext(Dispatchers.IO) { loadApps(ctx, allow) }
     }
     val blockedLabel = remember(blockedPkg) { blockedPkg?.let { appLabel(ctx, it) } }
+    val fraction = ((end - now).toFloat() / (end - start).coerceAtLeast(1)).coerceIn(0f, 1f)
 
-    Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Spacer(Modifier.weight(1f))
-        Icon(Icons.Filled.Lock, null, tint = Accent, modifier = Modifier.size(36.dp))
-        Spacer(Modifier.height(16.dp))
-        Text("LOCKED", color = Muted, letterSpacing = 6.sp, style = MaterialTheme.typography.labelLarge)
-        Spacer(Modifier.height(4.dp))
-        Text(
-            formatCountdown(end - now), color = Ink, fontSize = 60.sp,
-            fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Light,
-        )
-        Text("until ${formatClock(ctx, end)}", color = Muted)
+    Screen {
+        Title("Locked", Modifier.fillMaxWidth().padding(top = 8.dp), TextAlign.Center)
         if (blockedLabel != null) {
-            Spacer(Modifier.height(20.dp))
-            Text("$blockedLabel is locked", color = Accent)
-        }
-        Spacer(Modifier.weight(1f))
-        if (apps.isNotEmpty()) {
-            Text("STILL AVAILABLE", color = Muted, letterSpacing = 2.sp, style = MaterialTheme.typography.labelMedium)
-            Spacer(Modifier.height(14.dp))
-            FlowRow(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+            Row(
+                Modifier.align(Alignment.CenterHorizontally).brutal(RoundedCornerShape(20.dp), fill = Ink.Line)
+                    .padding(start = 14.dp, end = 16.dp, top = 9.dp, bottom = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                apps.forEach { a ->
-                    AppTile(a) { ctx.packageManager.getLaunchIntentForPackage(a.pkg)?.let(ctx::startActivity) }
-                }
+                Icon(Icons.Filled.Lock, null, tint = Ink.Bg, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("$blockedLabel is locked", color = Ink.Bg, fontWeight = FontWeight.SemiBold)
             }
         }
-        Spacer(Modifier.height(24.dp))
-    }
-}
-
-@Composable
-private fun AppTile(a: AppInfo, onClick: () -> Unit) {
-    Column(
-        Modifier.width(76.dp).clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Image(a.icon, null, Modifier.size(48.dp))
-        Spacer(Modifier.height(6.dp))
-        Text(a.label, color = Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.fillMaxWidth().brutal(RoundedCornerShape(24.dp)).padding(20.dp)) {
+            Caps("TIME LEFT")
+            Text(
+                formatCountdown(end - now), color = Ink.Line, fontSize = 56.sp, fontWeight = FontWeight.ExtraBold,
+                letterSpacing = (-2).sp, style = MaterialTheme.typography.displayLarge.copy(fontFeatureSettings = "tnum"),
+            )
+            Text("until ${formatClock(ctx, end)}", color = Ink.Muted, fontSize = 15.sp)
+            Spacer(Modifier.height(16.dp))
+            Text(
+                "${(fraction * 100).toInt()}% left",
+                Modifier.align(Alignment.End).border(2.dp, Ink.Line, RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 4.dp),
+                color = Ink.Line, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+            )
+            Spacer(Modifier.height(10.dp))
+            CountdownBar(fraction)
+        }
+        Divider()
+        if (apps.isNotEmpty()) {
+            Title("Still available")
+            apps.forEach { a ->
+                PillRow(
+                    a.label,
+                    onClick = { ctx.packageManager.getLaunchIntentForPackage(a.pkg)?.let(ctx::startActivity) },
+                    leading = { AppAvatar(a) },
+                    trailing = { Text("Open", color = Ink.Line, fontWeight = FontWeight.Bold) },
+                )
+            }
+        }
     }
 }
 
 // ---------- Home ----------
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun HomeScreen(serviceOn: Boolean, now: Long, rev: Int, onChange: () -> Unit, openAllow: () -> Unit) {
+private fun HomeScreen(serviceOn: Boolean, now: Long, rev: Int, onChange: () -> Unit, open: (String) -> Unit) {
     val ctx = LocalContext.current
+    val view = LocalView.current
     val schedules = remember(rev) { LockStore.schedules(ctx) }
     val allowCount = remember(rev) { LockStore.allowlist(ctx).size }
+    val next = LockStore.nextStart(schedules, now)
     var minutes by rememberSaveable { mutableIntStateOf(60) }
-    var confirm by remember { mutableStateOf(false) }
-    var addSchedule by remember { mutableStateOf(false) }
+    var hapticsOn by remember { mutableStateOf(Haptics.enabled) }
+    val toggleHaptics = {
+        Haptics.enabled = !hapticsOn; hapticsOn = !hapticsOn
+        if (hapticsOn) Haptics.confirm(view)
+    }
 
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Text("Lockdown", color = Ink, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
-
-        if (!serviceOn) Section("Setup needed") {
-            Text("Turn on Lockdown under Accessibility › Downloaded apps. Without it, a lock can't block anything.", color = Ink)
-            Button(onClick = { ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
-                Text("Open Accessibility settings")
+    Screen {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(36.dp).background(Ink.Line, CircleShape), contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.Lock, null, tint = Ink.Bg, modifier = Modifier.size(18.dp))
             }
-            Text(
-                "Greyed out? Settings › Apps › Lockdown › ⋮ › Allow restricted settings, then try again.",
-                color = Muted, style = MaterialTheme.typography.bodySmall,
+            Spacer(Modifier.width(12.dp))
+            Title("Lockdown", Modifier.weight(1f))
+            Box(
+                Modifier.brutal(RoundedCornerShape(14.dp), fill = if (hapticsOn) Ink.Line else Ink.Surface)
+                    .clickable(onClick = toggleHaptics).size(48.dp),
+                contentAlignment = Alignment.Center,
+            ) { Icon(VibrationIcon, if (hapticsOn) "Haptics on" else "Haptics off", tint = if (hapticsOn) Ink.Bg else Ink.Line) }
+        }
+
+        if (!serviceOn) Column(Modifier.fillMaxWidth().brutal(RoundedCornerShape(24.dp)).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Caps("SETUP NEEDED")
+            Text("Turn on Lockdown under Accessibility › Downloaded apps. Without it, a lock can't block anything.", color = Ink.Line)
+            BrutalButton("Open Accessibility settings", { ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }, Modifier.fillMaxWidth(), inverted = true)
+            Text("Greyed out? Settings › Apps › Lockdown › ⋮ › Allow restricted settings.", color = Ink.Muted, fontSize = 13.sp)
+        }
+
+        Segmented(PRESETS.map(::formatDurationText), PRESETS.indexOf(minutes), { minutes = PRESETS[it]; Haptics.tick(view) }, Modifier.fillMaxWidth())
+
+        Box(Modifier.fillMaxWidth().brutal(RoundedCornerShape(24.dp)).padding(vertical = 20.dp), contentAlignment = Alignment.Center) {
+            RotaryDial(minutes = minutes, onMinutesChange = { minutes = it }, onDetent = { Haptics.dialDetent(it) })
+        }
+
+        HoldToLockButton(
+            onComplete = {
+                Haptics.lockClunk()
+                LockStore.startManual(ctx, minutes * 60_000L)
+                onChange()
+            },
+            onProgress = { Haptics.holdRamp(it) },
+            onAbort = { Haptics.abort() },
+            enabled = serviceOn,
+        )
+
+        Divider()
+        Title("Overview")
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Tile(Icons.Filled.DateRange, "Schedules", "${schedules.size} active", Modifier.weight(1f)) { Haptics.click(view); open("schedules") }
+                Tile(Icons.AutoMirrored.Filled.List, "Allowed", "$allowCount apps", Modifier.weight(1f)) { Haptics.click(view); open("allow") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Tile(Icons.Filled.PlayArrow, "Next lock", next?.let { formatDayClock(ctx, it) } ?: "None", Modifier.weight(1f)) { Haptics.click(view); open("schedules") }
+                Tile(VibrationIcon, "Haptics", if (hapticsOn) "On" else "Off", Modifier.weight(1f), onClick = toggleHaptics)
+            }
+        }
+
+        Text("No early exits. Settings, Play Store and the installer stay blocked for the whole lock.", color = Ink.Muted, fontSize = 13.sp)
+    }
+}
+
+@Composable
+private fun Tile(icon: ImageVector, label: String, value: String, modifier: Modifier, onClick: () -> Unit) {
+    Column(modifier.height(124.dp).brutal(RoundedCornerShape(18.dp)).clickable(onClick = onClick).padding(16.dp)) {
+        Icon(icon, null, tint = Ink.Line)
+        Spacer(Modifier.weight(1f))
+        Text(label, color = Ink.Muted, fontSize = 13.sp)
+        Text(value, color = Ink.Line, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+// ---------- Schedules ----------
+
+@Composable
+private fun SchedulesScreen(now: Long, onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val view = LocalView.current
+    BackHandler(onBack = onBack)
+    var schedules by remember { mutableStateOf(LockStore.schedules(ctx)) }
+    var adding by remember { mutableStateOf(false) }
+    val save = { list: List<Schedule> -> LockStore.setSchedules(ctx, list); schedules = LockStore.schedules(ctx) }
+
+    Screen {
+        BackHeader("Schedules", onBack)
+        Caps("ACTIVE · ${schedules.size}")
+        schedules.forEach { s ->
+            PillRow(
+                "${clock(s.start)} – ${clock(s.end)}", daysLabel(s.days),
+                leading = {
+                    Box(Modifier.size(32.dp).background(Ink.Line, CircleShape), contentAlignment = Alignment.Center) {
+                        Text("${(s.start / 60 + 11) % 12 + 1}", color = Ink.Bg, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                },
+                trailing = {
+                    IconButton(onClick = { Haptics.click(view); save(schedules - s) }) { Icon(Icons.Filled.Close, "Delete schedule", tint = Ink.Muted) }
+                },
             )
         }
-
-        Section("Lock now") {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconTextButton("−15") { minutes = (minutes - 15).coerceAtLeast(15) }
-                Text(
-                    formatDuration(minutes), Modifier.weight(1f), color = Ink, fontSize = 40.sp,
-                    fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Light,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                )
-                IconTextButton("+15") { minutes = (minutes + 15).coerceAtMost(24 * 60) }
-            }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(15, 30, 60, 120, 180, 240).forEach { m ->
-                    FilterChip(selected = minutes == m, onClick = { minutes = m }, label = { Text(formatDuration(m)) })
-                }
-            }
-            Button(onClick = { confirm = true }, enabled = serviceOn, modifier = Modifier.fillMaxWidth().height(52.dp)) {
-                Text("Start lock", fontWeight = FontWeight.SemiBold)
-            }
-        }
-
-        Section("Schedules") {
-            if (schedules.isEmpty()) Text("None yet", color = Muted)
-            schedules.forEach { s ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("${clock(s.start)} – ${clock(s.end)}", color = Ink, fontWeight = FontWeight.Medium)
-                        Text(daysLabel(s.days), color = Muted, style = MaterialTheme.typography.bodySmall)
-                    }
-                    IconButton(onClick = { LockStore.setSchedules(ctx, schedules - s); onChange() }) {
-                        Icon(Icons.Filled.Close, "Delete", tint = Muted)
-                    }
-                }
-            }
-            LockStore.nextStart(schedules, now)?.let {
-                Text("Next: ${formatDayClock(ctx, it)}", color = Accent, style = MaterialTheme.typography.bodySmall)
-            }
-            OutlinedButton(onClick = { addSchedule = true }) {
-                Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Add schedule")
-            }
-        }
-
-        Section("Allowed during locks") {
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = openAllow).padding(vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("$allowCount apps", color = Ink, modifier = Modifier.weight(1f))
-                Text("Edit", color = Accent, fontWeight = FontWeight.Medium)
-            }
-        }
-
-        Text(
-            "No early exits. Settings, Play Store and the installer stay blocked for the whole lock.",
-            color = Muted, style = MaterialTheme.typography.bodySmall,
-        )
+        LockStore.nextStart(schedules, now)?.let { Text("Next lock: ${formatDayClock(ctx, it)}", color = Ink.Muted, fontSize = 13.sp) }
+        BrutalButton("+  Add schedule", { Haptics.click(view); adding = true })
     }
 
-    if (confirm) AlertDialog(
-        onDismissRequest = { confirm = false },
-        title = { Text("Lock for ${formatDuration(minutes)}?") },
-        text = { Text("There's no cancel. Only your allowed apps will open until ${formatClock(ctx, now + minutes * 60_000L)}.") },
-        confirmButton = {
-            TextButton(onClick = { LockStore.startManual(ctx, minutes * 60_000L); confirm = false; onChange() }) { Text("Lock") }
-        },
-        dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
-    )
-
-    if (addSchedule) ScheduleDialog(onDismiss = { addSchedule = false }) { s ->
-        LockStore.setSchedules(ctx, schedules + s); addSchedule = false; onChange()
-    }
+    if (adding) ScheduleSheet(onDismiss = { adding = false }) { s -> save(schedules + s); adding = false }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun IconTextButton(label: String, onClick: () -> Unit) {
-    Box(
-        Modifier.size(52.dp).clip(CircleShape).background(Line).clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) { Text(label, color = Ink, fontWeight = FontWeight.Medium) }
-}
-
-@Composable
-private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(CardBg).padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text(title.uppercase(), color = Muted, letterSpacing = 2.sp, style = MaterialTheme.typography.labelMedium)
-        content()
-    }
-}
-
-@Composable
-private fun ScheduleDialog(onDismiss: () -> Unit, onSave: (Schedule) -> Unit) {
+private fun ScheduleSheet(onDismiss: () -> Unit, onSave: (Schedule) -> Unit) {
     val ctx = LocalContext.current
+    val view = LocalView.current
     var days by remember { mutableIntStateOf(0b0011111) }
     var start by remember { mutableIntStateOf(16 * 60) }
     var end by remember { mutableIntStateOf(19 * 60) }
+    val length = ((end - start + 1440) % 1440).let { if (it == 0) 1440 else it }
 
-    AlertDialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = { Text("New schedule") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    "MTWTFSS".forEachIndexed { i, ch ->
-                        val on = days and (1 shl i) != 0
-                        Box(
-                            Modifier.size(32.dp).clip(CircleShape).background(if (on) Accent else Line)
-                                .clickable { days = days xor (1 shl i) },
-                            contentAlignment = Alignment.Center,
-                        ) { Text(ch.toString(), color = if (on) Color.Black else Ink, fontWeight = FontWeight.SemiBold) }
-                    }
-                }
-                TimeRow("Starts", start) { pickTime(ctx, start) { start = it } }
-                TimeRow("Ends", end) { pickTime(ctx, end) { end = it } }
-                when {
-                    end == start -> Text("Runs 24 hours", color = Muted, style = MaterialTheme.typography.bodySmall)
-                    end < start -> Text("Runs past midnight", color = Muted, style = MaterialTheme.typography.bodySmall)
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = Ink.Surface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    ) {
+        Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+            Title("New schedule")
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                "MTWTFSS".forEachIndexed { i, ch ->
+                    val on = days and (1 shl i) != 0
+                    Box(
+                        Modifier.brutal(RoundedCornerShape(12.dp), fill = if (on) Ink.Line else Ink.Surface, shadow = if (on) 4.dp else 0.dp)
+                            .clickable { days = days xor (1 shl i); Haptics.tick(view) }.size(40.dp),
+                        contentAlignment = Alignment.Center,
+                    ) { Text(ch.toString(), color = if (on) Ink.Bg else Ink.Line, fontWeight = FontWeight.SemiBold) }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(enabled = days != 0, onClick = { onSave(Schedule(System.currentTimeMillis(), days, start, end)) }) {
-                Text("Save")
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                TimeTile("Starts", start, Modifier.weight(1f)) { pickTime(ctx, start) { start = it; Haptics.tick(view) } }
+                TimeTile("Ends", end, Modifier.weight(1f)) { pickTime(ctx, end) { end = it; Haptics.tick(view) } }
             }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+            Text(
+                "Runs ${formatDurationText(length)} ${daysLabel(days).lowercase().let { if (it.startsWith("every")) it else "on $it" }}. Locks start on their own — no cancel once they begin.",
+                color = Ink.Muted, fontSize = 13.sp,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                BrutalButton("Cancel", onDismiss, Modifier.weight(1f))
+                BrutalButton("Save", { Haptics.confirm(view); onSave(Schedule(System.currentTimeMillis(), days, start, end)) }, Modifier.weight(1f), inverted = true, enabled = days != 0)
+            }
+        }
+    }
 }
 
 @Composable
-private fun TimeRow(label: String, minutes: Int, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Line).clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(label, color = Muted, modifier = Modifier.weight(1f))
-        Text(clock(minutes), color = Ink, fontWeight = FontWeight.Medium)
+private fun TimeTile(label: String, minutes: Int, modifier: Modifier, onClick: () -> Unit) {
+    Column(modifier.brutal(RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 14.dp)) {
+        Text(label, color = Ink.Muted, fontSize = 13.sp)
+        Text(clock(minutes), color = Ink.Line, fontSize = 20.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -360,42 +424,43 @@ private fun pickTime(ctx: Context, min: Int, set: (Int) -> Unit) {
 @Composable
 private fun AllowScreen(onBack: () -> Unit) {
     val ctx = LocalContext.current
+    val view = LocalView.current
     BackHandler(onBack = onBack)
     var allowed by remember { mutableStateOf(LockStore.allowlist(ctx)) }
-    val apps by produceState<List<AppInfo>?>(null) {
-        val initial = allowed
-        value = withContext(Dispatchers.IO) {
-            loadApps(ctx).sortedWith(compareBy({ it.pkg !in initial }, { it.label.lowercase() }))
-        }
-    }
+    val initial = remember { allowed }
+    val apps by produceState<List<AppInfo>?>(null) { value = withContext(Dispatchers.IO) { loadApps(ctx) } }
 
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Ink) }
-            Text("Allowed during locks", color = Ink, style = MaterialTheme.typography.titleLarge)
-        }
+    Screen {
+        BackHeader("Allowed apps", onBack)
+        Text("Settings, Play Store and the installer are always blocked during a lock.", color = Ink.Muted, fontSize = 13.sp)
         val list = apps
         if (list == null) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-        } else {
-            LazyColumn(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
-                items(list, key = { it.pkg }) { a ->
-                    val on = a.pkg in allowed
-                    Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable {
-                            allowed = if (on) allowed - a.pkg else allowed + a.pkg
-                            LockStore.setAllowlist(ctx, allowed)
-                        }.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Image(a.icon, null, Modifier.size(36.dp))
-                        Spacer(Modifier.width(14.dp))
-                        Text(a.label, color = Ink, modifier = Modifier.weight(1f))
-                        Checkbox(checked = on, onCheckedChange = null)
-                    }
-                }
-            }
+            CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally), color = Ink.Line)
+            return@Screen
         }
+        val (top, rest) = list.partition { it.pkg in initial }
+        val row = @Composable { a: AppInfo ->
+            val on = a.pkg in allowed
+            PillRow(
+                a.label, on = on,
+                onClick = {
+                    allowed = if (on) allowed - a.pkg else allowed + a.pkg
+                    LockStore.setAllowlist(ctx, allowed); Haptics.tick(view)
+                },
+                leading = { AppAvatar(a) },
+                trailing = {
+                    Box(
+                        Modifier.size(24.dp).border(2.dp, if (on) Ink.Bg else Ink.Line, RoundedCornerShape(6.dp))
+                            .background(if (on) Ink.Bg else Color.Transparent, RoundedCornerShape(6.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) { if (on) Icon(Icons.Filled.Check, null, tint = Ink.Line, modifier = Modifier.size(18.dp)) }
+                },
+            )
+        }
+        Caps("ALLOWED · ${allowed.size}")
+        top.forEach { row(it) }
+        Caps("OTHER APPS")
+        rest.forEach { row(it) }
     }
 }
 
@@ -403,13 +468,15 @@ private fun AllowScreen(onBack: () -> Unit) {
 
 data class AppInfo(val pkg: String, val label: String, val icon: ImageBitmap)
 
-private fun loadApps(ctx: Context): List<AppInfo> {
+/** Launchable apps (optionally only [only]); filters before decoding icons, which is the slow part. */
+private fun loadApps(ctx: Context, only: Set<String>? = null): List<AppInfo> {
     val pm = ctx.packageManager
     val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
     return pm.queryIntentActivities(intent, 0)
         .distinctBy { it.activityInfo.packageName }
         .filter { it.activityInfo.packageName != ctx.packageName && it.activityInfo.packageName !in LockStore.HARD_BLOCKED }
-        .map { AppInfo(it.activityInfo.packageName, it.loadLabel(pm).toString(), it.loadIcon(pm).toBitmap(108, 108).asImageBitmap()) }
+        .filter { only == null || it.activityInfo.packageName in only }
+        .map { AppInfo(it.activityInfo.packageName, it.loadLabel(pm).toString(), it.loadIcon(pm).toBitmap(96, 96).asImageBitmap()) }
         .sortedBy { it.label.lowercase() }
 }
 
@@ -423,11 +490,6 @@ private fun formatCountdown(ms: Long): String {
     val s = (ms + 999) / 1000
     val h = s / 3600; val m = (s % 3600) / 60; val sec = s % 60
     return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%02d:%02d".format(m, sec)
-}
-
-private fun formatDuration(min: Int): String {
-    val h = min / 60; val m = min % 60
-    return when { h > 0 && m > 0 -> "${h}h ${m}m"; h > 0 -> "${h}h"; else -> "${m}m" }
 }
 
 private fun formatClock(ctx: Context, t: Long): String = DateFormat.getTimeFormat(ctx).format(Date(t))

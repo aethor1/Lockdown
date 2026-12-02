@@ -22,6 +22,7 @@ class BlockerService : AccessibilityService() {
     }
 
     override fun onServiceConnected() {
+        Haptics.init(this)
         handler.post(tick)
     }
 
@@ -40,6 +41,7 @@ class BlockerService : AccessibilityService() {
         val t = SystemClock.elapsedRealtime()
         if (t - lastKick < 600) return
         lastKick = t
+        Haptics.rejectThud()
         performGlobalAction(GLOBAL_ACTION_HOME)
         startActivity(
             Intent(this, MainActivity::class.java)

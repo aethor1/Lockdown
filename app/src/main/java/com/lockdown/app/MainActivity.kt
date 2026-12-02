@@ -18,13 +18,22 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        Haptics.init(this)
         blockedPkg = intent.getStringExtra(EXTRA_BLOCKED)
-        setContent { LockdownTheme { App(serviceOn, blockedPkg) } }
+        if (blockedPkg != null) Haptics.rejectThud()
+        setContent { BrutalTheme { App(serviceOn, blockedPkg) } }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         blockedPkg = intent.getStringExtra(EXTRA_BLOCKED)
+        // The service's own buzz can be dropped while it isn't foreground; the activity's isn't (600 ms throttle dedupes).
+        if (blockedPkg != null) Haptics.rejectThud()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        blockedPkg = null // so the next lock doesn't show a stale "X is locked"
     }
 
     override fun onResume() {
