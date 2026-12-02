@@ -12,11 +12,12 @@ class BlockerService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private var currentPkg: String? = null
     private var lastKick = 0L
+    private var lastKickedPkg: String? = null
 
     // Catches the case where a scheduled lock starts while you're already inside a blocked app.
     private val tick = object : Runnable {
         override fun run() {
-            check()
+            check(fromTick = true)
             handler.postDelayed(this, 2000)
         }
     }
@@ -35,14 +36,21 @@ class BlockerService : AccessibilityService() {
         check()
     }
 
-    private fun check() {
+    private fun check(fromTick: Boolean = false) {
         val pkg = currentPkg ?: return
         if (!LockStore.isLocked(this) || isAllowed(pkg)) return
         val t = SystemClock.elapsedRealtime()
         if (t - lastKick < 600) return
+        // A tick that still sees the app we just kicked means our launch was refused: fall back to Home.
+        // Never Home *and* launch together — Home lands last and covers the lock screen.
+        if (fromTick && pkg == lastKickedPkg && t - lastKick < 5000) {
+            lastKick = t
+            performGlobalAction(GLOBAL_ACTION_HOME)
+            return
+        }
         lastKick = t
+        lastKickedPkg = pkg
         Haptics.rejectThud()
-        performGlobalAction(GLOBAL_ACTION_HOME)
         startActivity(
             Intent(this, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)

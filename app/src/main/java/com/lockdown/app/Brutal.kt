@@ -208,7 +208,8 @@ fun Modifier.brutal(
             }
         }
         .background(color = fill, shape = shape)
-        .then(if (border > 0.dp) Modifier.border(border, Ink.Line, shape) else Modifier)
+        // inverted (light) boxes get a dark edge, or they melt into their own light shadow
+        .then(if (border > 0.dp) Modifier.border(border, if (fill == Ink.Line) Ink.Bg else Ink.Line, shape) else Modifier)
         .clip(shape)
 }
 
