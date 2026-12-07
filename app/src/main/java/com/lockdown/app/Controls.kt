@@ -1,7 +1,23 @@
 package com.lockdown.app
 
 import android.os.SystemClock
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.abs
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -77,159 +93,195 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 @Composable
-fun RotaryDial(
+fun DualRingDial(
     minutes: Int,
     onMinutesChange: (Int) -> Unit,
     onDetent: (major: Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    minMinutes: Int = 5,
     maxMinutes: Int = 720,
 ) {
-    require(minMinutes <= maxMinutes) { "minMinutes must not exceed maxMinutes" }
-    val value = minutes.coerceIn(minMinutes, maxMinutes)
-    val duration = formatDurationText(value)
-    val currentMinutes by rememberUpdatedState(value)
+    val value = minutes.coerceIn(1, maxMinutes)
+    val current by rememberUpdatedState(value)
     val currentOnChange by rememberUpdatedState(onMinutesChange)
     val currentOnDetent by rememberUpdatedState(onDetent)
 
-    fun snap(raw: Float): Int =
-        ((raw / 5f).roundToInt() * 5).coerceIn(minMinutes, maxMinutes)
+    val anim = remember { Animatable(value.toFloat()) }
+    LaunchedEffect(value) { anim.animateTo(value.toFloat(), spring(dampingRatio = 0.55f, stiffness = 420f)) }
 
-    fun changeTo(raw: Float): Boolean {
-        val next = snap(raw)
-        if (next == currentMinutes) return false
-        currentOnChange(next)
-        currentOnDetent(next % 60 == 0)
+    var active by remember { mutableIntStateOf(0) }
+    val outerStroke by animateDpAsState(if (active == 1) 30.dp else 20.dp, spring(0.45f, 500f), label = "outerStroke")
+    val innerStroke by animateDpAsState(if (active == 2) 30.dp else 20.dp, spring(0.45f, 500f), label = "innerStroke")
+
+    val hours = value / 60
+    val pulse = remember { Animatable(1f) }
+    val lastHours = remember { intArrayOf(hours) }
+    LaunchedEffect(hours) {
+        if (hours == lastHours[0]) return@LaunchedEffect
+        lastHours[0] = hours
+        pulse.snapTo(0f)
+        pulse.animateTo(1f, tween(600, easing = FastOutSlowInEasing))
+    }
+
+    val prev = remember { intArrayOf(value) }
+    val up = value >= prev[0]
+    SideEffect { prev[0] = value }
+
+    fun set(next: Int, major: Boolean): Boolean {
+        val v = next.coerceIn(1, maxMinutes)
+        if (v == current) return false
+        currentOnChange(v)
+        currentOnDetent(major)
         return true
     }
 
     Box(
         modifier = modifier
-            .size(280.dp)
+            .size(320.dp)
             .semantics(mergeDescendants = true) {
                 contentDescription = "Lock duration"
-                stateDescription = duration
-                progressBarRangeInfo = ProgressBarRangeInfo(
-                    current = value.toFloat(),
-                    range = minMinutes.toFloat()..maxMinutes.toFloat(),
-                    steps = ((maxMinutes - minMinutes) / 5 - 1).coerceAtLeast(0),
-                )
-                setProgress { target ->
-                    if (target.isFinite()) changeTo(target.coerceIn(
-                        minMinutes.toFloat(), maxMinutes.toFloat(),
-                    )) else false
-                }
+                stateDescription = formatDurationText(value)
+                progressBarRangeInfo = ProgressBarRangeInfo(value.toFloat(), 1f..maxMinutes.toFloat(), maxMinutes - 2)
+                setProgress { t -> t.isFinite() && set(t.roundToInt(), false) }
                 customActions = listOf(
-                    CustomAccessibilityAction("Increase by 5 minutes") {
-                        changeTo(currentMinutes + 5f)
-                    },
-                    CustomAccessibilityAction("Decrease by 5 minutes") {
-                        changeTo(currentMinutes - 5f)
-                    },
+                    CustomAccessibilityAction("Add 1 hour") { set(current + 60, true) },
+                    CustomAccessibilityAction("Remove 1 hour") { set(current - 60, true) },
+                    CustomAccessibilityAction("Add 1 minute") { set(current + 1, false) },
+                    CustomAccessibilityAction("Remove 1 minute") { set(current - 1, false) },
                 )
             }
-            .pointerInput(minMinutes, maxMinutes) {
+            .pointerInput(maxMinutes) {
                 awaitEachGesture {
                     val down = awaitFirstDown()
                     down.consume()
-                    val center = Offset(size.width / 2f, size.height / 2f)
-                    fun angle(position: Offset): Float =
-                        (atan2(position.y - center.y, position.x - center.x) *
-                            180f / PI.toFloat())
-
-                    var previousAngle = angle(down.position)
-                    var accumulated = currentMinutes.toFloat()
-                    var previousValue = currentMinutes
-                    drag(down.id) { change ->
-                        val nextAngle = angle(change.position)
-                        val delta = (nextAngle - previousAngle + 540f) % 360f - 180f
-                        previousAngle = nextAngle
-                        accumulated = (accumulated + delta / 6f).coerceIn(
-                            minMinutes.toFloat(), maxMinutes.toFloat(),
-                        )
-                        val next = snap(accumulated)
-                        if (next != previousValue) {
-                            previousValue = next
-                            currentOnChange(next)
-                            currentOnDetent(next % 60 == 0)
+                    val c = Offset(size.width / 2f, size.height / 2f)
+                    val outerR = size.width / 2f - 20.dp.toPx()
+                    val innerR = outerR - 46.dp.toPx()
+                    val d = (down.position - c).getDistance()
+                    val ring = if (abs(d - outerR) < abs(d - innerR)) 1 else 2
+                    active = ring
+                    fun angle(p: Offset) = atan2(p.y - c.y, p.x - c.x) * 180f / PI.toFloat()
+                    var last = angle(down.position)
+                    var acc = if (ring == 1) (current / 60).toFloat() else current.toFloat()
+                    try {
+                        drag(down.id) { change ->
+                            val a = angle(change.position)
+                            val delta = (a - last + 540f) % 360f - 180f
+                            last = a
+                            if (ring == 1) {
+                                acc = (acc + delta / 30f).coerceIn(0f, (maxMinutes / 60).toFloat())
+                                set(acc.roundToInt() * 60 + current % 60, true)
+                            } else {
+                                acc = (acc + delta / 6f).coerceIn(1f, maxMinutes.toFloat())
+                                val v = acc.roundToInt()
+                                set(v, v % 5 == 0)
+                            }
+                            change.consume()
                         }
-                        change.consume()
+                    } finally {
+                        active = 0
                     }
                 }
             },
         contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.fillMaxSize()) {
-            val stroke = 26.dp.toPx()
-            val radius = (size.minDimension / 2f - 22.dp.toPx()).coerceAtLeast(0f)
-            val outerRadius = radius + stroke / 2f
-            val innerRadius = (radius - stroke / 2f).coerceAtLeast(0f)
-            val outerBounds = Rect(center, outerRadius)
-            val innerBounds = Rect(center, innerRadius)
-            val remainder = value % 60
-            val sweep = if (remainder == 0 && value > 0) 360f else remainder * 6f
-            drawCircle(Ink.Dim, radius, style = Stroke(stroke))
-            drawCircle(Ink.Line, outerRadius, style = Stroke(2.dp.toPx()))
-            drawCircle(Ink.Line, innerRadius, style = Stroke(2.dp.toPx()))
-            if (sweep > 0f) {
-                val sector = Path().apply {
-                    if (sweep == 360f) {
-                        fillType = PathFillType.EvenOdd
-                        addOval(outerBounds)
-                        addOval(innerBounds)
-                    } else {
-                        arcTo(outerBounds, -90f, sweep, forceMoveTo = true)
-                        arcTo(innerBounds, sweep - 90f, -sweep, forceMoveTo = false)
-                        close()
-                    }
-                }
-                clipPath(sector) { drawHatch(Ink.Line) }
-                drawPath(sector, Ink.Line, style = Stroke(2.dp.toPx()))
-            }
-            repeat(12) { tick ->
-                val radians = (tick * 30f - 90f) * PI.toFloat() / 180f
-                val direction = Offset(cos(radians), sin(radians))
-                val outer = (radius - stroke / 2f - 7.dp.toPx()).coerceAtLeast(0f)
-                val length = if (tick == 0) 10.dp.toPx() else 5.dp.toPx()
-                drawLine(
-                    color = Ink.Line,
-                    start = center + direction * (outer - length).coerceAtLeast(0f),
-                    end = center + direction * outer,
-                    strokeWidth = 2.dp.toPx(),
-                    cap = StrokeCap.Round,
+            val outerR = size.minDimension / 2f - 20.dp.toPx()
+            val innerR = outerR - 46.dp.toPx()
+            val t = anim.value
+            val hourDeg = (t / 2f).coerceIn(0f, 360f)
+            val minuteDeg = (((t % 60f) + 60f) % 60f) * 6f
+            val ow = outerStroke.toPx()
+            val iw = innerStroke.toPx()
+
+            if (pulse.value < 1f) {
+                drawCircle(
+                    Ink.Line.copy(alpha = 1f - pulse.value),
+                    outerR + ow / 2f + pulse.value * 24.dp.toPx(),
+                    style = Stroke(3.dp.toPx() * (1f - pulse.value) + 1f),
                 )
             }
-            val endAngle = (sweep - 90f) * PI.toFloat() / 180f
-            val knob = center + Offset(cos(endAngle), sin(endAngle)) * radius
-            drawCircle(Ink.Line, 17.dp.toPx(), knob + Offset(3.dp.toPx(), 3.dp.toPx()))
-            drawCircle(Ink.Bg, 17.dp.toPx(), knob)
-            drawCircle(Ink.Line, 17.dp.toPx(), knob, style = Stroke(2.5.dp.toPx()))
+            dialRing(outerR, ow, hourDeg, 12, 3)
+            dialRing(innerR, iw, minuteDeg, 60, 5)
+            dialKnob(outerR, t / 2f, ow * 0.72f)
+            dialKnob(innerR, t * 6f, iw * 0.72f)
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = duration,
-                fontFamily = InterFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 44.sp,
-                color = Ink.Line,
-            )
-            Text(
-                text = "drag to set",
-                fontFamily = InterFamily,
-                fontSize = 12.sp,
-                color = Ink.Muted,
-            )
-            Spacer(Modifier.height(18.dp))
-            Row(
-                modifier = Modifier.height(6.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                repeat((value / 60).coerceIn(0, 12)) {
-                    Box(Modifier.size(6.dp).background(Ink.Line, RoundedCornerShape(2.dp)))
-                }
+            Row(verticalAlignment = Alignment.Bottom) {
+                RollingNumber(value / 60, 1, up)
+                DialUnit("h")
+                Spacer(Modifier.width(6.dp))
+                RollingNumber(value % 60, 2, up)
+                DialUnit("m")
             }
+            Text("outer hrs · inner min", fontFamily = InterFamily, fontSize = 11.sp, color = Ink.Muted)
         }
     }
+}
+
+@Composable
+private fun RollingNumber(n: Int, digits: Int, up: Boolean) {
+    AnimatedContent(
+        targetState = n,
+        transitionSpec = {
+            val dir = if (up) 1 else -1
+            val motion = spring<IntOffset>(dampingRatio = 0.6f, stiffness = 700f)
+            (slideInVertically(motion) { it * dir } + fadeIn()) togetherWith
+                (slideOutVertically(motion) { -it * dir } + fadeOut()) using SizeTransform(clip = true)
+        },
+        label = "rollingNumber",
+    ) { v ->
+        Text(
+            v.toString().padStart(digits, '0'),
+            fontFamily = InterFamily,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 40.sp,
+            color = Ink.Line,
+            style = TextStyle(fontFeatureSettings = "tnum"),
+        )
+    }
+}
+
+@Composable
+private fun DialUnit(s: String) =
+    Text(s, Modifier.padding(start = 2.dp, bottom = 8.dp), fontFamily = InterFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Ink.Muted)
+
+private fun DrawScope.dialRing(r: Float, w: Float, sweep: Float, ticks: Int, majorEvery: Int) {
+    val line = 2.dp.toPx()
+    drawCircle(Ink.Dim, r, style = Stroke(w))
+    drawCircle(Ink.Line, r + w / 2f, style = Stroke(line))
+    drawCircle(Ink.Line, r - w / 2f, style = Stroke(line))
+    if (sweep > 0.5f) {
+        val s = sweep.coerceAtMost(359.9f)
+        val sector = Path().apply {
+            arcTo(Rect(center, r + w / 2f), -90f, s, forceMoveTo = true)
+            arcTo(Rect(center, r - w / 2f), s - 90f, -s, forceMoveTo = false)
+            close()
+        }
+        clipPath(sector) { drawHatch(Ink.Line) }
+        drawPath(sector, Ink.Line, style = Stroke(line))
+    }
+    val edge = r - w / 2f - 5.dp.toPx()
+    repeat(ticks) { i ->
+        val rad = (i * 360f / ticks - 90f) * PI.toFloat() / 180f
+        val dir = Offset(cos(rad), sin(rad))
+        val major = i % majorEvery == 0
+        drawLine(
+            if (major) Ink.Line else Ink.Muted,
+            center + dir * edge,
+            center + dir * (edge - if (major) 9.dp.toPx() else 4.dp.toPx()),
+            strokeWidth = if (major) 2.dp.toPx() else 1.dp.toPx(),
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+private fun DrawScope.dialKnob(r: Float, deg: Float, radius: Float) {
+    val a = (deg - 90f) * PI.toFloat() / 180f
+    val p = center + Offset(cos(a), sin(a)) * r
+    val s = 3.dp.toPx()
+    drawCircle(Ink.Line, radius, p + Offset(s, s))
+    drawCircle(Ink.Bg, radius, p)
+    drawCircle(Ink.Line, radius, p, style = Stroke(2.5.dp.toPx()))
 }
 
 @Composable

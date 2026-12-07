@@ -11,31 +11,29 @@ import java.time.ZoneId
 data class Schedule(val id: Long, val days: Int, val start: Int, val end: Int)
 
 object LockStore {
-    val DEFAULT_ALLOW = setOf(
-        "com.google.android.apps.messaging",
-        "com.google.android.apps.youtube.music",
-        "com.google.android.dialer",
-        "com.google.android.deskclock",
-        "com.google.android.apps.maps",
+    val DEFAULT_BLOCK = setOf(
+        "com.google.android.youtube",
+        "com.android.chrome",
+        "com.instagram.android",
+        "com.instagram.barcelona",
+        "com.zhiliaoapp.musically",
+        "com.ss.android.ugc.trill",
+        "com.reddit.frontpage",
+        "com.twitter.android",
+        "com.snapchat.android",
+        "com.facebook.katana",
+        "com.discord",
+        "com.netflix.mediaclient",
+        "tv.twitch.android.app",
+        "com.pinterest",
     )
 
-    /** Escape hatches: never usable during a lock, even if allow-listed. */
     val HARD_BLOCKED = setOf(
         "com.android.settings",
         "com.google.android.packageinstaller",
         "com.android.packageinstaller",
         "com.google.android.permissioncontroller",
         "com.android.vending",
-    )
-
-    /** System surfaces that always keep working (shade, calls, emergency). */
-    val ALWAYS_ALLOWED = setOf(
-        "android",
-        "com.android.systemui",
-        "com.android.phone",
-        "com.android.server.telecom",
-        "com.android.emergency",
-        "com.google.android.apps.safetyhub",
     )
 
     private fun p(c: Context) = c.getSharedPreferences("lockdown", Context.MODE_PRIVATE)
@@ -48,13 +46,18 @@ object LockStore {
         e.commit()
     }
 
-    fun allowlist(c: Context): Set<String> =
-        p(c).getStringSet("allow", null)?.toSet() ?: DEFAULT_ALLOW
+    fun blocklist(c: Context): Set<String> =
+        p(c).getStringSet("block", null)?.toSet()
+            ?: DEFAULT_BLOCK.filter { c.packageManager.getLaunchIntentForPackage(it) != null }.toSet()
+                .also { p(c).edit().putStringSet("block", it).apply() }
 
-    fun setAllowlist(c: Context, s: Set<String>) {
+    fun setBlocklist(c: Context, s: Set<String>) {
         if (isLocked(c)) return
-        p(c).edit().putStringSet("allow", HashSet(s - HARD_BLOCKED)).commit()
+        p(c).edit().putStringSet("block", HashSet(s - HARD_BLOCKED)).commit()
     }
+
+    fun isBlocked(c: Context, pkg: String) =
+        pkg != c.packageName && (pkg in HARD_BLOCKED || pkg in blocklist(c))
 
     fun schedules(c: Context): List<Schedule> {
         val arr = JSONArray(p(c).getString("schedules", "[]"))

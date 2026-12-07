@@ -38,7 +38,7 @@ class BlockerService : AccessibilityService() {
 
     private fun check(fromTick: Boolean = false) {
         val pkg = currentPkg ?: return
-        if (!LockStore.isLocked(this) || isAllowed(pkg)) return
+        if (!LockStore.isLocked(this) || !LockStore.isBlocked(this, pkg)) return
         val t = SystemClock.elapsedRealtime()
         if (t - lastKick < 600) return
         // A tick that still sees the app we just kicked means our launch was refused: fall back to Home.
@@ -57,17 +57,6 @@ class BlockerService : AccessibilityService() {
                 .putExtra(MainActivity.EXTRA_BLOCKED, pkg)
         )
     }
-
-    private fun isAllowed(pkg: String): Boolean {
-        if (pkg == packageName) return true
-        if (pkg in LockStore.HARD_BLOCKED) return false
-        if (pkg in LockStore.ALWAYS_ALLOWED || pkg in LockStore.allowlist(this)) return true
-        return pkg == homePackage() || pkg in imePackages()
-    }
-
-    private fun homePackage(): String? =
-        packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)
-            ?.activityInfo?.packageName
 
     private fun imePackages(): Set<String> =
         getSystemService(InputMethodManager::class.java).enabledInputMethodList.map { it.packageName }.toSet()

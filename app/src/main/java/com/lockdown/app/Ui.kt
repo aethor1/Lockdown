@@ -94,7 +94,6 @@ private val VibrationIcon: ImageVector by lazy {
 }
 
 private val Grayscale = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
-private val PRESETS = listOf(30, 60, 120, 240)
 
 // ---------- Root ----------
 
@@ -123,7 +122,7 @@ fun App(serviceOn: Boolean, blockedPkg: String?) {
             val back = { screen = "home"; rev += 1 }
             when {
                 span != null -> LockedScreen(span, now, blockedPkg)
-                screen == "allow" -> AllowScreen(back)
+                screen == "block" -> BlockScreen(back)
                 screen == "schedules" -> SchedulesScreen(now, back)
                 else -> HomeScreen(serviceOn, now, rev, onChange = { rev++ }, open = { screen = it })
             }
@@ -198,8 +197,8 @@ private fun LockedScreen(span: Pair<Long, Long>, now: Long, blockedPkg: String?)
     val ctx = LocalContext.current
     val (start, end) = span
     val apps by produceState(emptyList<AppInfo>()) {
-        val allow = LockStore.allowlist(ctx)
-        value = withContext(Dispatchers.IO) { loadApps(ctx, allow) }
+        val block = LockStore.blocklist(ctx)
+        value = withContext(Dispatchers.IO) { loadApps(ctx, block) }
     }
     val blockedLabel = remember(blockedPkg) { blockedPkg?.let { appLabel(ctx, it) } }
     val fraction = ((end - now).toFloat() / (end - start).coerceAtLeast(1)).coerceIn(0f, 1f)
@@ -235,13 +234,12 @@ private fun LockedScreen(span: Pair<Long, Long>, now: Long, blockedPkg: String?)
         }
         Divider()
         if (apps.isNotEmpty()) {
-            Title("Still available")
+            Title("Locked apps")
             apps.forEach { a ->
                 PillRow(
                     a.label,
-                    onClick = { ctx.packageManager.getLaunchIntentForPackage(a.pkg)?.let(ctx::startActivity) },
                     leading = { AppAvatar(a) },
-                    trailing = { Text("Open", color = Ink.Line, fontWeight = FontWeight.Bold) },
+                    trailing = { Icon(Icons.Filled.Lock, null, tint = Ink.Muted, modifier = Modifier.size(20.dp)) },
                 )
             }
         }
@@ -255,7 +253,7 @@ private fun HomeScreen(serviceOn: Boolean, now: Long, rev: Int, onChange: () -> 
     val ctx = LocalContext.current
     val view = LocalView.current
     val schedules = remember(rev) { LockStore.schedules(ctx) }
-    val allowCount = remember(rev) { LockStore.allowlist(ctx).size }
+    val blockCount = remember(rev) { LockStore.blocklist(ctx).size }
     val next = LockStore.nextStart(schedules, now)
     var minutes by rememberSaveable { mutableIntStateOf(60) }
     var hapticsOn by remember { mutableStateOf(Haptics.enabled) }
@@ -285,10 +283,8 @@ private fun HomeScreen(serviceOn: Boolean, now: Long, rev: Int, onChange: () -> 
             Text("Greyed out? Settings › Apps › Lockdown › ⋮ › Allow restricted settings.", color = Ink.Muted, fontSize = 13.sp)
         }
 
-        Segmented(PRESETS.map(::formatDurationText), PRESETS.indexOf(minutes), { minutes = PRESETS[it]; Haptics.tick(view) }, Modifier.fillMaxWidth())
-
         Box(Modifier.fillMaxWidth().brutal(RoundedCornerShape(24.dp)).padding(vertical = 20.dp), contentAlignment = Alignment.Center) {
-            RotaryDial(minutes = minutes, onMinutesChange = { minutes = it }, onDetent = { Haptics.dialDetent(it) })
+            DualRingDial(minutes = minutes, onMinutesChange = { minutes = it }, onDetent = { Haptics.dialDetent(it) })
         }
 
         HoldToLockButton(
@@ -307,7 +303,7 @@ private fun HomeScreen(serviceOn: Boolean, now: Long, rev: Int, onChange: () -> 
         Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 Tile(Icons.Filled.DateRange, "Schedules", "${schedules.size} active", Modifier.weight(1f)) { Haptics.click(view); open("schedules") }
-                Tile(Icons.AutoMirrored.Filled.List, "Allowed", "$allowCount apps", Modifier.weight(1f)) { Haptics.click(view); open("allow") }
+                Tile(Icons.AutoMirrored.Filled.List, "Locked apps", "$blockCount apps", Modifier.weight(1f)) { Haptics.click(view); open("block") }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 Tile(Icons.Filled.PlayArrow, "Next lock", next?.let { formatDayClock(ctx, it) } ?: "None", Modifier.weight(1f)) { Haptics.click(view); open("schedules") }
@@ -419,20 +415,20 @@ private fun pickTime(ctx: Context, min: Int, set: (Int) -> Unit) {
     TimePickerDialog(ctx, { _, h, m -> set(h * 60 + m) }, min / 60, min % 60, DateFormat.is24HourFormat(ctx)).show()
 }
 
-// ---------- Allowlist ----------
+// ---------- Blocklist ----------
 
 @Composable
-private fun AllowScreen(onBack: () -> Unit) {
+private fun BlockScreen(onBack: () -> Unit) {
     val ctx = LocalContext.current
     val view = LocalView.current
     BackHandler(onBack = onBack)
-    var allowed by remember { mutableStateOf(LockStore.allowlist(ctx)) }
-    val initial = remember { allowed }
+    var blocked by remember { mutableStateOf(LockStore.blocklist(ctx)) }
+    val initial = remember { blocked }
     val apps by produceState<List<AppInfo>?>(null) { value = withContext(Dispatchers.IO) { loadApps(ctx) } }
 
     Screen {
-        BackHeader("Allowed apps", onBack)
-        Text("Settings, Play Store and the installer are always blocked during a lock.", color = Ink.Muted, fontSize = 13.sp)
+        BackHeader("Locked apps", onBack)
+        Text("Checked apps lock during a lock. Settings, Play Store and the installer always lock too.", color = Ink.Muted, fontSize = 13.sp)
         val list = apps
         if (list == null) {
             CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally), color = Ink.Line)
@@ -440,12 +436,12 @@ private fun AllowScreen(onBack: () -> Unit) {
         }
         val (top, rest) = list.partition { it.pkg in initial }
         val row = @Composable { a: AppInfo ->
-            val on = a.pkg in allowed
+            val on = a.pkg in blocked
             PillRow(
                 a.label, on = on,
                 onClick = {
-                    allowed = if (on) allowed - a.pkg else allowed + a.pkg
-                    LockStore.setAllowlist(ctx, allowed); Haptics.tick(view)
+                    blocked = if (on) blocked - a.pkg else blocked + a.pkg
+                    LockStore.setBlocklist(ctx, blocked); Haptics.tick(view)
                 },
                 leading = { AppAvatar(a) },
                 trailing = {
@@ -457,7 +453,7 @@ private fun AllowScreen(onBack: () -> Unit) {
                 },
             )
         }
-        Caps("ALLOWED · ${allowed.size}")
+        Caps("LOCKED · ${blocked.size}")
         top.forEach { row(it) }
         Caps("OTHER APPS")
         rest.forEach { row(it) }
