@@ -119,7 +119,8 @@ fun App(serviceOn: Boolean, blockedPkg: String?) {
 
     Surface(Modifier.fillMaxSize(), color = Ink.Bg) {
         Box(Modifier.fillMaxSize().safeDrawingPadding()) {
-            val back = { screen = "home"; rev += 1 }
+            val view = LocalView.current
+            val back = { Haptics.click(view); screen = "home"; rev += 1 }
             when {
                 span != null -> LockedScreen(span, now, blockedPkg)
                 screen == "block" -> BlockScreen(back)
@@ -238,6 +239,7 @@ private fun LockedScreen(span: Pair<Long, Long>, now: Long, blockedPkg: String?)
             apps.forEach { a ->
                 PillRow(
                     a.label,
+                    onClick = { Haptics.rejectThud() },
                     leading = { AppAvatar(a) },
                     trailing = { Icon(Icons.Filled.Lock, null, tint = Ink.Muted, modifier = Modifier.size(20.dp)) },
                 )
@@ -258,6 +260,7 @@ private fun HomeScreen(serviceOn: Boolean, now: Long, rev: Int, onChange: () -> 
     var minutes by rememberSaveable { mutableIntStateOf(60) }
     var hapticsOn by remember { mutableStateOf(Haptics.enabled) }
     val toggleHaptics = {
+        if (hapticsOn) Haptics.click(view)
         Haptics.enabled = !hapticsOn; hapticsOn = !hapticsOn
         if (hapticsOn) Haptics.confirm(view)
     }
@@ -279,12 +282,17 @@ private fun HomeScreen(serviceOn: Boolean, now: Long, rev: Int, onChange: () -> 
         if (!serviceOn) Column(Modifier.fillMaxWidth().brutal(RoundedCornerShape(24.dp)).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Caps("SETUP NEEDED")
             Text("Turn on Lockdown under Accessibility › Downloaded apps. Without it, a lock can't block anything.", color = Ink.Line)
-            BrutalButton("Open Accessibility settings", { ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }, Modifier.fillMaxWidth(), inverted = true)
+            BrutalButton("Open Accessibility settings", { Haptics.click(view); ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }, Modifier.fillMaxWidth(), inverted = true)
             Text("Greyed out? Settings › Apps › Lockdown › ⋮ › Allow restricted settings.", color = Ink.Muted, fontSize = 13.sp)
         }
 
         Box(Modifier.fillMaxWidth().brutal(RoundedCornerShape(24.dp)).padding(vertical = 20.dp), contentAlignment = Alignment.Center) {
-            DualRingDial(minutes = minutes, onMinutesChange = { minutes = it }, onDetent = { Haptics.dialDetent(it) })
+            DualRingDial(
+                minutes = minutes,
+                onMinutesChange = { minutes = it },
+                onDetent = { Haptics.dialDetent(it) },
+                onGrab = { grabbed -> if (grabbed) Haptics.click(view) else Haptics.tick(view) },
+            )
         }
 
         HoldToLockButton(
@@ -293,6 +301,7 @@ private fun HomeScreen(serviceOn: Boolean, now: Long, rev: Int, onChange: () -> 
                 LockStore.startManual(ctx, minutes * 60_000L)
                 onChange()
             },
+            onPress = { Haptics.click(view) },
             onProgress = { Haptics.holdRamp(it) },
             onAbort = { Haptics.abort() },
             enabled = serviceOn,
@@ -356,7 +365,7 @@ private fun SchedulesScreen(now: Long, onBack: () -> Unit) {
         BrutalButton("+  Add schedule", { Haptics.click(view); adding = true })
     }
 
-    if (adding) ScheduleSheet(onDismiss = { adding = false }) { s -> save(schedules + s); adding = false }
+    if (adding) ScheduleSheet(onDismiss = { Haptics.click(view); adding = false }) { s -> save(schedules + s); adding = false }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -388,8 +397,8 @@ private fun ScheduleSheet(onDismiss: () -> Unit, onSave: (Schedule) -> Unit) {
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                TimeTile("Starts", start, Modifier.weight(1f)) { pickTime(ctx, start) { start = it; Haptics.tick(view) } }
-                TimeTile("Ends", end, Modifier.weight(1f)) { pickTime(ctx, end) { end = it; Haptics.tick(view) } }
+                TimeTile("Starts", start, Modifier.weight(1f)) { Haptics.tick(view); pickTime(ctx, start) { start = it; Haptics.tick(view) } }
+                TimeTile("Ends", end, Modifier.weight(1f)) { Haptics.tick(view); pickTime(ctx, end) { end = it; Haptics.tick(view) } }
             }
             Text(
                 "Runs ${formatDurationText(length)} ${daysLabel(days).lowercase().let { if (it.startsWith("every")) it else "on $it" }}. Locks start on their own — no cancel once they begin.",

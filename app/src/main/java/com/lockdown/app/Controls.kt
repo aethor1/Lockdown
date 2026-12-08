@@ -98,12 +98,14 @@ fun DualRingDial(
     onMinutesChange: (Int) -> Unit,
     onDetent: (major: Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    onGrab: (grabbed: Boolean) -> Unit = {},
     maxMinutes: Int = 720,
 ) {
     val value = minutes.coerceIn(1, maxMinutes)
     val current by rememberUpdatedState(value)
     val currentOnChange by rememberUpdatedState(onMinutesChange)
     val currentOnDetent by rememberUpdatedState(onDetent)
+    val currentOnGrab by rememberUpdatedState(onGrab)
 
     val anim = remember { Animatable(value.toFloat()) }
     LaunchedEffect(value) { anim.animateTo(value.toFloat(), spring(dampingRatio = 0.55f, stiffness = 420f)) }
@@ -159,26 +161,38 @@ fun DualRingDial(
                     val d = (down.position - c).getDistance()
                     val ring = if (abs(d - outerR) < abs(d - innerR)) 1 else 2
                     active = ring
+                    currentOnGrab(true)
                     fun angle(p: Offset) = atan2(p.y - c.y, p.x - c.x) * 180f / PI.toFloat()
                     var last = angle(down.position)
+                    val lo = if (ring == 1) 0f else 1f
+                    val hi = if (ring == 1) (maxMinutes / 60).toFloat() else maxMinutes.toFloat()
                     var acc = if (ring == 1) (current / 60).toFloat() else current.toFloat()
+                    var quarter = (acc * 4).roundToInt()
+                    var pinned = false
                     try {
                         drag(down.id) { change ->
                             val a = angle(change.position)
                             val delta = (a - last + 540f) % 360f - 180f
                             last = a
-                            if (ring == 1) {
-                                acc = (acc + delta / 30f).coerceIn(0f, (maxMinutes / 60).toFloat())
+                            val raw = acc + delta / (if (ring == 1) 30f else 6f)
+                            acc = raw.coerceIn(lo, hi)
+                            val hitEdge = raw != acc
+                            if (hitEdge && !pinned) currentOnDetent(true)
+                            pinned = hitEdge
+                            val moved = if (ring == 1) {
                                 set(acc.roundToInt() * 60 + current % 60, true)
                             } else {
-                                acc = (acc + delta / 6f).coerceIn(1f, maxMinutes.toFloat())
                                 val v = acc.roundToInt()
                                 set(v, v % 5 == 0)
                             }
+                            val q = (acc * 4).roundToInt()
+                            if (ring == 1 && q != quarter && !moved && !hitEdge) currentOnDetent(false)
+                            quarter = q
                             change.consume()
                         }
                     } finally {
                         active = 0
+                        currentOnGrab(false)
                     }
                 }
             },
@@ -290,6 +304,7 @@ fun HoldToLockButton(
     onProgress: (Float) -> Unit,
     onAbort: () -> Unit,
     modifier: Modifier = Modifier,
+    onPress: () -> Unit = {},
     enabled: Boolean = true,
     holdMillis: Int = 1500,
 ) {
@@ -298,6 +313,7 @@ fun HoldToLockButton(
     val currentOnComplete by rememberUpdatedState(onComplete)
     val currentOnProgress by rememberUpdatedState(onProgress)
     val currentOnAbort by rememberUpdatedState(onAbort)
+    val currentOnPress by rememberUpdatedState(onPress)
     var pressed by remember { mutableStateOf(false) }
     var completed by remember { mutableStateOf(false) }
     val label = when {
@@ -358,6 +374,7 @@ fun HoldToLockButton(
                         val down = awaitFirstDown()
                         down.consume()
                         returnAnimation?.cancel()
+                        currentOnPress()
                         pressed = true
                         completed = false
                         var finished = false
